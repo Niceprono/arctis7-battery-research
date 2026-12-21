@@ -1,8 +1,8 @@
-# SteelSeries Arctis 7 (2019) battery indicator fix
+# SteelSeries Arctis 7 (2019) fix for a blinking red light after charging
 
-**Does the power button still blink red after a full charge?** On the headset we tested, the wireless receiver reported 18% after the headset charged while switched off. A brief USB connection to a PC raised the reading to 79%. The headset still had hours of runtime.
+**Is your Arctis 7 power button still flashing red after hours on a wall charger?** If the battery percentage in SteelSeries GG stays low but the headset runs for hours, the battery indicator may be stuck. Try the [USB check](#check-the-symptom-first) before considering a firmware change.
 
-The original firmware can restore a stale battery reading and reject higher estimates once the charger is disconnected. This project documents how we diagnosed the problem and tested a small firmware change on one headset.
+On our test headset, the wireless reading jumped from **18% to 79%** after a brief USB connection to a PC. The original firmware can restore an old reading and reject higher estimates after the charger is disconnected.
 
 > [!WARNING]
 > **Experimental firmware modification.** Writing the wrong data or interrupting a write can brick the headset. Recovery worked after one specific failure. It is not guaranteed. Never use the RX patch on the wireless transmitter.
@@ -14,6 +14,20 @@ The original firmware can restore a stale battery reading and reject higher esti
 3. Unplug it and check whether the higher reading persists.
 
 A large, immediate jump suggests a stale estimate. If runtime is also short, this test cannot establish battery health. The patch changes the displayed estimate and LED behavior. It cannot restore lost battery capacity.
+
+## Common questions
+
+### Why is the battery level not updating after charging with the headset off?
+
+The headset can miss the increase if it was switched off while charging. When you turn it on without the cable, the battery filter can treat the higher reading as a temporary fluctuation. The [firmware analysis](docs/Protocole-Flash-RX-et-Correctif.md#3-why-the-reading-stayed-low) explains why the old value can persist.
+
+### Can I refresh the battery indicator without flashing firmware?
+
+A brief USB connection between the headset and PC refreshed the reading on our unit. We could not confirm a wireless workaround by restarting the USB receiver. See the [receiver tests](docs/Essais.md#symptom-and-receiver-tests).
+
+### Does a red LED mean my Arctis 7 is not charging?
+
+The LED alone cannot distinguish a stale reading from a charging problem. If the headset shuts down soon after charging or only works while plugged in, this project has no verified fix for those symptoms.
 
 ## Hardware scope
 

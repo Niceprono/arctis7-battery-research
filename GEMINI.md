@@ -1,3 +1,5 @@
+> Archive antérieure au [correctif v2 et aux essais sur matériel](README.md).
+
 # Demande de contre-expertise — SteelSeries Arctis 7 2019
 
 Peux-tu examiner ce dossier, distinguer observations, déductions et hypothèses, puis proposer le test non destructif le plus discriminant pour identifier l’origine de la jauge bloquée ? Privilégier une solution sans flash. Aucun changement de mode, installation ou écriture sur un appareil n’est demandé.

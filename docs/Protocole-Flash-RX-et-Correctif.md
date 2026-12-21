@@ -148,7 +148,7 @@ La **v1** du correctif rejetait toute entrée `R5 >= 101` en sautant la mise à 
 2. **Premier calcul / sauvegarde invalide** : accepte immédiatement si `ED6F != 0`, `EDED != 0` ou `old >= 101`.
 3. **Filtre anti-rebond + déblocage autonome** :
    - En charge (`EED7 != 0`) : accepte hausses/égalités, refuse baisses.
-   - Hors charge (`EED7 == 0`) : accepte baisses, filtre les petits rebonds (`+1` à `+14` pts), **accepte tout saut `≥ +15` pts** (résout les charges murale éteinte ou en veille RAM conservée, sans limite de répétitions).
+   - Hors charge (`EED7 == 0`) : accepte baisses, filtre les petits rebonds (`+1` à `+14` pts), **accepte tout saut `≥ +15` pts** (permet de prendre en compte une recharge effectuée casque éteint ou en veille).
 4. **LED & sortie propre** : met à jour `[0xEE49]` (`1` vert `≥ 50`, `3` jaune `≥ 20`, `2` rouge `< 20`), efface `ED6F = 0`, compense la somme modulo 256 via `0x254A: MOV R1, #0x12` (**somme zone = `0xAE`**, **checksum `clientRun` = `0x8D`**), et sort avec `R0 = 0` à `0x2558` (`CLR R0`).
 5. **Audit statique et émulation** :
    - Sous-ensemble d'opcodes déjà présents dans `clientRun` (`0x10`, `0x15`, `0x28`, `0x51`, `0x71`, `0x75`, `0x79`, `0x90`, `0x91`, `0x98`, `0x99`, `0xC8`, `0xE0`, `0xE1`, `0xE8`, `0xE9`), **sans `0x30`, sans pile, sans saut arrière**.
@@ -166,26 +166,38 @@ Empreintes SHA-256 des blocs `0x2000..0x2FFF` (non spécifiques à un casque ind
 
 ## 4. Reproduire la procédure (Windows, SteelSeries GG fermé)
 
+> **Risque de panne définitive.** Uniquement pour le casque RX `1038:12AE` révision `0119`, firmware `1.19.0.0`. Ne jamais utiliser sur le récepteur TX ou sur un autre modèle. La récupération observée sur cet exemplaire ne couvre pas tous les échecs possibles. Conserver une copie privée de la sauvegarde d’origine avant toute écriture. Ne pas lancer Python en mode optimisé (`-O`, `-OO` ou `PYTHONOPTIMIZE`), car certains contrôles reposent sur `assert`.
+
 Lancer depuis la racine du dépôt (Python 3.10+, bibliothèque standard + `ctypes` uniquement, aucune dépendance externe) :
 
 ```powershell
 # 1. Vérifier que SteelSeries GG est fermé et que 1038:12AE est détecté
 python tools/arctis7_rx_probe.py status
 
-# 2. Étape 1 (lecture seule) : aller-retour 1038:12AE -> 170D:0101 -> 1038:12AE
+# 2. Sans écriture EEPROM, interruption USB temporaire : aller-retour 1038:12AE -> 170D:0101 -> 1038:12AE
 python tools/arctis7_rx_probe.py probe --trace
 
-# 3. Étape 2 (lecture seule) : sauvegarde complète 64 Ko (conserver précieusement)
+# 3. Sans écriture EEPROM, changement de mode USB : sauvegarde complète 64 Ko (conserver précieusement)
 python tools/arctis7_rx_probe.py dump --out arctis7_rx_eeprom_64k.bin
 
-# 4. Étape 3 (hors ligne) : assembler et auditer le patch v2, exporter les blocs 4 Ko
+# 4. Hors ligne : assembler et auditer le patch v2, exporter les blocs 4 Ko
 python tools/arctis7_rx_patch_audit.py --dump arctis7_rx_eeprom_64k.bin --out-dir .
+```
 
-# 5. Étape 4 : flasher UNIQUEMENT le bloc 0x2000..0x2FFF (relecture intégrale incluse)
-python tools/arctis7_rx_flash_block.py flash --confirm FLASHER
+### Écriture facultative du correctif
 
-# Retour exact au firmware stock à tout moment :
-python tools/arctis7_rx_flash_block.py restore --confirm FLASHER
+Comparer les empreintes des deux blocs avec celles de la section 3.3. En cas d’écart, arrêter ici. La commande demande une confirmation interactive. Ne pas débrancher le casque pendant l’écriture et la vérification.
+
+```powershell
+python tools/arctis7_rx_flash_block.py flash
+```
+
+### Restauration uniquement pour annuler le correctif
+
+Cette opération réécrit le bloc d’origine du même casque. Elle suppose que le casque reste accessible et que la sauvegarde initiale est intacte.
+
+```powershell
+python tools/arctis7_rx_flash_block.py restore
 ```
 
 > Les fichiers `.bin` sont ignorés par `.gitignore`. Ne jamais partager `arctis7_rx_eeprom_64k.bin` publiquement : il contient `macconfig` (données d'appairage uniques du casque).

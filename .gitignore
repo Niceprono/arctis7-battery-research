@@ -1,0 +1,17 @@
+*.ef
+*.ff
+*.dll
+*.exe
+*.bin
+*.pyd
+*.log
+*.db
+*.pcap*
+*.etl
+*.edevice
+*.zip
+*.pyc
+__pycache__/
+.venv/
+.env*
+Essai-*.txt

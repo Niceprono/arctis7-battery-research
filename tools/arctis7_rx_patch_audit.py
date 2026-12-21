@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Audit et assemblage hors ligne du patch batterie minimal v2 — Arctis 7 2019 (RX).
-
-Aucune communication USB. Travaille exclusivement sur une sauvegarde EEPROM
-locale de 65 536 octets (non distribuée) et exporte les deux blocs 4 Ko :
-  - stock_block_2000.bin   (0x2000..0x2FFF d'origine)
-  - patched_block_2000.bin (0x2000..0x2FFF avec patch v2 0x24EC..0x2558 uniquement)
-"""
+"""Assemble and audit the Arctis 7 2019 RX battery patch v2 offline.\n\nNo USB access. Read a private 65,536-byte EEPROM backup and export\nstock_block_2000.bin and patched_block_2000.bin (4 KiB each)."""
 
 from __future__ import annotations
 
@@ -29,10 +23,10 @@ OFFICIAL_EF_SHA256 = (
 MACCONFIG_START = 0x4D1D
 
 PATCH_START = 0x24EC
-PATCH_END = 0x2559  # exclusif -> 109 octets (0x24EC..0x2558 inclus)
+PATCH_END = 0x2559  # exclusive end, 109 bytes (0x24EC..0x2558 inclusive)
 BLOCK_START = 0x2000
-BLOCK_END = 0x3000  # exclusif -> 4096 octets
-JUMP_THRESHOLD = 15  # 0x0F : autorise une hausse >= +15 pts hors charge
+BLOCK_END = 0x3000  # exclusive end, 4096 bytes
+JUMP_THRESHOLD = 15  # 0x0F allows a rise of at least 15 points while unplugged
 
 ALLOWED_OPCODES = frozenset({
     0x10,  # NOP / TST R0
@@ -55,13 +49,13 @@ ALLOWED_OPCODES = frozenset({
 
 
 def assemble_patch(target_sum8: int) -> tuple[bytes, dict[str, int]]:
-    """Assemble le patch chirurgical v2 de 109 octets à 0x24EC..0x2559."""
+    """Assemble the 109-byte v2 patch starting at 0x24EC."""
     code = bytearray()
     labels: dict[str, int] = {}
     fixups: list[tuple[int, str]] = []
 
     def mark(name: str) -> None:
-        assert name not in labels, f"Label dupliqué : {name}"
+        assert name not in labels, f"Duplicate label: {name}"
         labels[name] = PATCH_START + len(code)
 
     def emit(hex_bytes: str) -> None:
@@ -73,81 +67,81 @@ def assemble_patch(target_sum8: int) -> tuple[bytes, dict[str, int]]:
         fixups.append((len(code), target))
         code.append(0)
 
-    # 1. R5 <= 100 : inchangé ; R5 == 255 : ignoré ; R5 in 101..254 : borné à 100
+    # 1. Keep R5 <= 100, ignore 255 and clamp 101..254 to 100
     emit("e1 65 15 79")               # MOV R1, #101; MOV R0, R5; CMP R0, R1
     branch(0x91, "valid_r5")          # JNC valid_r5 (R5 < 101)
     emit("e1 ff 79")                  # MOV R1, #255; CMP R0, R1
-    branch(0x98, "ret_zero")          # JZ ret_zero (sentinelle 255 uniquement)
+    branch(0x98, "ret_zero")          # JZ ret_zero (sentinel 255 only)
     emit("e0 64 75")                  # MOV R0, #100; MOV R5, R0
     mark("valid_r5")
 
-    # 2. Premier calcul après cold boot (ED6F != 0) : accepter immédiatement
+    # 2. Accept the first cold boot estimate immediately (ED6F != 0)
     emit("e8 6f ed")                  # MOV R0, [0xED6F]
     branch(0x90, "accept")            # JNZ accept
 
-    # 3. Ancienne jauge invalide / inconnue (EDED != 0 ou EDEC >= 101) : accepter
+    # 3. Accept if the previous reading is invalid (EDED != 0 or EDEC >= 101)
     emit("e8 ed ed")                  # MOV R0, [0xEDED]
     branch(0x90, "accept")            # JNZ accept
     emit("e9 ec ed e0 65 79")         # MOV R1, [0xEDEC]; MOV R0, #101; CMP R0, R1
     branch(0x91, "accept")            # JNC accept (101 <= old <=> old >= 101)
 
-    # 4. Comparaison R5 (nouvelle) vs R1 (ancienne jauge valide 0..100)
+    # 4. Compare R5 (new) with R1 (previous valid reading, 0..100)
     emit("15 79")                     # MOV R0, R5; CMP R0, R1
     branch(0x99, "rise")              # JC rise (R5 >= old)
 
-    # Baisse (R5 < old) : accepter seulement hors charge (EED7 == 0)
+    # Accept a decrease only when unplugged (EED7 == 0)
     emit("e8 d7 ee")                  # MOV R0, [0xEED7]
     branch(0x98, "accept")            # JZ accept
-    branch(0x90, "led")               # JNZ led (en charge : refuser baisse)
+    branch(0x90, "led")               # JNZ led (reject a decrease while charging)
 
-    # 5. Hausse ou égalité (R5 >= old)
+    # 5. Increase or equal value (R5 >= old)
     mark("rise")
     emit("e8 d7 ee")                  # MOV R0, [0xEED7]
-    branch(0x90, "accept")            # JNZ accept (en charge : autoriser hausse)
-    # Hors charge (EED7 == 0) : autoriser si R5 >= old + JUMP_THRESHOLD
+    branch(0x90, "accept")            # JNZ accept (allow increase while charging)
+    # When unplugged (EED7 == 0), allow R5 >= old + JUMP_THRESHOLD
     emit(f"e0 {JUMP_THRESHOLD:02x}")  # MOV R0, #15
     emit("51 71 15 79")               # ADD R0, R1; MOV R1, R0; MOV R0, R5; CMP R0, R1
-    branch(0x91, "led")               # JNC led (petit rebond < +15 : filtrer)
+    branch(0x91, "led")               # JNC led (filter rises below 15 points)
 
-    # 6. Accepter la nouvelle mesure valide
+    # 6. Accept the new reading
     mark("accept")
     emit("28 c8 ed ed 15 c8 ec ed")   # CLR R0; MOV [0xEDED], R0; MOV R0, R5; MOV [0xEDEC], R0
 
-    # 7. Mettre à jour le code LED (1=vert >=50, 3=jaune >=20, 2=rouge <20) et effacer ED6F
+    # 7. Update LED (1 green >=50, 3 yellow >=20, 2 red <20) and clear ED6F
     mark("led")
     emit("e8 ec ed e1 32 79")         # MOV R0, [0xEDEC]; MOV R1, #50; CMP R0, R1
     branch(0x91, "check20")           # JNC check20
-    emit("e0 01")                     # MOV R0, #1 (vert)
+    emit("e0 01")                     # MOV R0, #1 (green)
     branch(0x90, "store_led")         # JNZ store_led
 
     mark("check20")
     emit("e1 14 79")                  # MOV R1, #20; CMP R0, R1
     branch(0x91, "red")               # JNC red
-    emit("e0 03")                     # MOV R0, #3 (jaune)
+    emit("e0 03")                     # MOV R0, #3 (yellow)
     branch(0x90, "store_led")         # JNZ store_led
 
     mark("red")
-    emit("e0 02")                     # MOV R0, #2 (rouge)
+    emit("e0 02")                     # MOV R0, #2 (red)
 
     mark("store_led")
     emit("c8 49 ee 28 c8 6f ed")      # MOV [0xEE49], R0; CLR R0; MOV [0xED6F], R0
 
-    # Octet de compensation de la somme modulo 256 de clientRun (0x0D66 = 0x8D)
-    emit("e1")                        # MOV R1, #pad_byte (R1 déjà modifié par les CMP)
+    # Compensation byte for the clientRun sum modulo 256 (0x0D66 = 0x8D)
+    emit("e1")                        # MOV R1, #pad_byte (CMP sequence already changes R1)
     checksum_pad_pos = len(code)
     emit("00")
 
-    # Remplir avec NOP (0x10) jusqu'à 0x2558 (ret_zero = CLR R0)
+    # Pad with NOP (0x10) up to 0x2558 (ret_zero = CLR R0)
     used_before_pad = len(code)
     max_body = (PATCH_END - PATCH_START) - 1
     assert used_before_pad <= max_body, (
-        f"Patch trop long : {used_before_pad} > {max_body} octets"
+        f"Patch too long: {used_before_pad} > {max_body} bytes"
     )
     while len(code) < max_body:
         emit("10")
 
     mark("ret_zero")
-    emit("28")                        # CLR R0 -> tombe dans 0x2559: POP R6; POP R7; RET
+    emit("28")                        # CLR R0 falls through to 0x2559: POP R6, POP R7, RET
 
     assert len(code) == PATCH_END - PATCH_START == 109
     assert labels["ret_zero"] == PATCH_END - 1 == 0x2558
@@ -156,11 +150,11 @@ def assemble_patch(target_sum8: int) -> tuple[bytes, dict[str, int]]:
         next_pc = PATCH_START + pos + 1
         delta = labels[target] - next_pc
         assert 0 <= delta <= 127, (
-            f"Décalage de saut invalide vers {target} : {delta}"
+            f"Invalid jump offset to {target} : {delta}"
         )
         code[pos] = delta
 
-    # Compenser exactement la somme modulo 256 de 0x24EC..0x2558
+    # Preserve the sum modulo 256 over 0x24EC..0x2558
     code[checksum_pad_pos] = (target_sum8 - sum(code)) & 0xFF
     assert (sum(code) & 0xFF) == (target_sum8 & 0xFF)
 
@@ -168,18 +162,18 @@ def assemble_patch(target_sum8: int) -> tuple[bytes, dict[str, int]]:
 
 
 def verify_dump(stock: bytes) -> None:
-    """Vérifie que le dump correspond bien au firmware Arctis 7 2019 RX 1.19."""
-    assert len(stock) == EXPECTED_DUMP_SIZE, f"Taille invalide : {len(stock)}"
-    assert stock[:8] == EXPECTED_HEADER_8, "En-tête de boot différent de 6a 00 95 5a 0d bc 60 bb"
+    """Check that the backup matches Arctis 7 2019 RX firmware 1.19."""
+    assert len(stock) == EXPECTED_DUMP_SIZE, f"Invalid size: {len(stock)}"
+    assert stock[:8] == EXPECTED_HEADER_8, "Boot header differs from 6a 00 95 5a 0d bc 60 bb"
     assert stock[0x0D66] == EXPECTED_CLIENTRUN_CHECKSUM, (
-        f"Checksum clientRun 0x0D66 inattendu : 0x{stock[0x0D66]:02X}"
+        f"Unexpected clientRun checksum at 0x0D66: 0x{stock[0x0D66]:02X}"
     )
     assert ((sum(stock[0x0D67:0x3FDF]) + 1) & 0xFF) == EXPECTED_CLIENTRUN_CHECKSUM, (
-        "Somme clientRun du dump incohérente avec 0x0D66 !"
+        "The clientRun sum in the backup does not match 0x0D66!"
     )
     routine_sha = hashlib.sha256(stock[PATCH_START : PATCH_END + 3]).hexdigest()
     assert routine_sha == EXPECTED_STOCK_ROUTINE_SHA256, (
-        f"Routine batterie stock inattendue ({routine_sha})."
+        f"Unexpected stock battery routine ({routine_sha})."
     )
     if OFFICIAL_EF_PATH.is_file():
         raw_ef = OFFICIAL_EF_PATH.read_bytes()
@@ -187,42 +181,42 @@ def verify_dump(stock: bytes) -> None:
             ef = bytes(int(line[:2], 16) for line in raw_ef.splitlines())
             diffs = [i for i in range(MACCONFIG_START) if stock[i] != ef[i]]
             assert not diffs, (
-                f"{len(diffs)} différence(s) dans 0x0000..0x{MACCONFIG_START:04X} "
-                f"vs .ef officiel (premier écart : 0x{diffs[0]:04X})."
+                f"{len(diffs)} difference(s) in 0x0000..0x{MACCONFIG_START:04X} "
+                f"vs official .ef (first mismatch at 0x{diffs[0]:04X})."
             )
-            print("  Référence GG .ef  : 0 octet différent sur 0x0000..0x4D1C")
+            print("  GG .ef reference: all bytes match in 0x0000..0x4D1C")
 
 
 def verify_static(stock: bytes, patched: bytes, patch_bytes: bytes) -> None:
-    """Vérifie tous les invariants statiques du patch."""
+    """Verify all static patch invariants."""
     assert len(stock) == EXPECTED_DUMP_SIZE
     assert len(patched) == EXPECTED_DUMP_SIZE
     assert patched[PATCH_END : PATCH_END + 3] == bytes.fromhex("8e 8f b9")
     assert (sum(patch_bytes) & 0xFF) == (sum(stock[PATCH_START:PATCH_END]) & 0xFF), (
-        "Somme 8 bits de la zone patchée différente du stock !"
+        "The patched region has a different 8-bit sum!"
     )
     assert ((sum(patched[0x0D67:0x3FDF]) + 1) & 0xFF) == patched[0x0D66] == EXPECTED_CLIENTRUN_CHECKSUM, (
-        "Checksum clientRun (0x0D66) invalide !"
+        "Invalid clientRun checksum (0x0D66)!"
     )
 
     diffs = [i for i in range(len(stock)) if stock[i] != patched[i]]
-    assert diffs, "Aucune différence trouvée"
+    assert diffs, "No differences found"
     assert all(PATCH_START <= i < PATCH_END for i in diffs), (
-        "Modification détectée hors de 0x24EC..0x2558 !"
+        "Change outside 0x24EC..0x2558!"
     )
 
     pc = 0
     prev_op = None
     while pc < len(patch_bytes):
         op = patch_bytes[pc]
-        assert op in ALLOWED_OPCODES, f"Opcode interdit 0x{op:02X} à 0x{PATCH_START + pc:04X}"
+        assert op in ALLOWED_OPCODES, f"Disallowed opcode 0x{op:02X} at 0x{PATCH_START + pc:04X}"
         if op in (0x91, 0x99):
             assert prev_op == 0x79, (
-                f"JC/JNC sans CMP R0,R1 immédiat à 0x{PATCH_START + pc:04X} (prev=0x{prev_op:02X})"
+                f"JC/JNC without CMP R0,R1 immediately before it at 0x{PATCH_START + pc:04X} (prev=0x{prev_op:02X})"
             )
         if op in (0x90, 0x91, 0x98, 0x99):
             rel = patch_bytes[pc + 1]
-            assert 0 <= rel <= 127, f"Saut arrière ou hors borne : {rel}"
+            assert 0 <= rel <= 127, f"Backward or out-of-range jump: {rel}"
             sz = 2
         elif op in (0xE0, 0xE1):
             sz = 2
@@ -276,7 +270,7 @@ def disassemble(patch_bytes: bytes, labels: dict[str, int]) -> list[str]:
             addr = int.from_bytes(patch_bytes[pc + 1 : pc + 3], "little")
             sz, text = 3, f"MOV {reg}, [0x{addr:04X}]"
         else:
-            raise AssertionError(f"Opcode inattendu 0x{op:02X}")
+            raise AssertionError(f"Unexpected opcode 0x{op:02X}")
         hx = patch_bytes[pc : pc + sz].hex(" ")
         lines.append(f"  0x{abs_pc:04X}: {hx:10s}  {text}")
         pc += sz
@@ -284,15 +278,15 @@ def disassemble(patch_bytes: bytes, labels: dict[str, int]) -> list[str]:
 
 
 def emulate_patch(fw: bytes, mem: dict[int, int], r5_val: int) -> None:
-    """Émulateur strict avec effacement de C sur toute instruction non-CMP."""
+    """Strict emulator that clears C after every instruction except CMP."""
     r = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, r5_val & 0xFF, 0x66, 0x77]
     z: bool | None = None
     c: bool | None = None
     pc = PATCH_START
     for _ in range(100):
         if pc == PATCH_END:
-            assert r[6] == 0x66 and r[7] == 0x77, "R6/R7 altérés !"
-            assert r[0] == 0, f"R0 != 0 à la sortie ({r[0]})"
+            assert r[6] == 0x66 and r[7] == 0x77, "R6/R7 changed!"
+            assert r[0] == 0, f"R0 != 0 at exit ({r[0]})"
             return
         op = fw[pc]
         pc += 1
@@ -353,12 +347,12 @@ def emulate_patch(fw: bytes, mem: dict[int, int], r5_val: int) -> None:
             z = r[reg] == 0
             c = None
         else:
-            raise AssertionError(f"Opcode non simulé 0x{op:02X}")
-    raise RuntimeError("Dépassement du nombre max de pas")
+            raise AssertionError(f"Unimplemented opcode 0x{op:02X}")
+    raise RuntimeError("Step limit exceeded")
 
 
 def reference_spec(mem: dict[int, int], val: int, mode: int) -> None:
-    """Spécification Python indépendante du patch v2 (clamp 101..254 -> 100)."""
+    """Independent Python specification for patch v2 (clamp 101..254 to 100)."""
     mem[0xEED7] = mode
     if val == 255:
         return
@@ -402,7 +396,7 @@ def run_exhaustive_tests(patched: bytes) -> int:
                         emulate_patch(patched, m1, val)
                         reference_spec(m2, val, mode)
                         assert m1 == m2, (
-                            f"Écart old=({old_lo},{old_hi}) mode={mode} "
+                            f"Mismatch old=({old_lo},{old_hi}) mode={mode} "
                             f"flag={flag} val={val}: got={m1} exp={m2}"
                         )
                         count += 1
@@ -411,17 +405,17 @@ def run_exhaustive_tests(patched: bytes) -> int:
 
 def run_scenarios(patched: bytes) -> None:
     scenarios = [
-        ("Charge éteinte + 3 répétitions + 17 + 79 (cold boot)", 18, 1, 0, [18, 18, 18, 17, 79], 79, 1),
-        ("Charge éteinte + répétitions + 17 + 79 (veille ED6F=0)", 18, 0, 0, [18, 18, 17, 79], 79, 1),
-        ("Anti-rebond après saut (18->79->82->85->92)", 18, 0, 0, [79, 82, 85, 92], 79, 1),
-        ("Seuil exact +15 hors charge (85->100)", 85, 0, 0, [100], 100, 1),
-        ("Fluctuations normales décharge (50->54->49->53->45)", 50, 0, 0, [54, 49, 53, 45], 45, 3),
-        ("Batterie pleine 4.21V débranchée (old=116, R5=116 -> 100)", 116, 0, 0, [116], 100, 1),
-        ("Charge murale -> pleine 4.21V (old=18, R5=116 -> 100)", 18, 0, 0, [116], 100, 1),
-        ("En charge 4.22V (old=95, R5=150 -> 100)", 95, 0, 1, [150], 100, 1),
-        ("Sentinelle 255 ignorée puis 116 borné à 100 (boot)", 18, 1, 0, [255, 116], 100, 1),
+        ("Powered-off charging + 3 repeats + 17 + 79 (cold boot)", 18, 1, 0, [18, 18, 18, 17, 79], 79, 1),
+        ("Powered-off charging + repeats + 17 + 79 (sleep ED6F=0)", 18, 0, 0, [18, 18, 17, 79], 79, 1),
+        ("Filter small rises after a jump (18->79->82->85->92)", 18, 0, 0, [79, 82, 85, 92], 79, 1),
+        ("Exact +15 threshold while unplugged (85->100)", 85, 0, 0, [100], 100, 1),
+        ("Normal discharge fluctuations (50->54->49->53->45)", 50, 0, 0, [54, 49, 53, 45], 45, 3),
+        ("Full battery, unplugged at 4.21V (old=116, R5=116 -> 100)", 116, 0, 0, [116], 100, 1),
+        ("Wall charge to full at 4.21V (old=18, R5=116 -> 100)", 18, 0, 0, [116], 100, 1),
+        ("Charging at 4.22V (old=95, R5=150 -> 100)", 95, 0, 1, [150], 100, 1),
+        ("Ignore sentinel 255 then clamp 116 to 100 (boot)", 18, 1, 0, [255, 116], 100, 1),
     ]
-    print("\n=== Scénarios vérifiés ===")
+    print("\n=== Verified scenarios ===")
     for name, init_old, init_flag, mode, seq, exp_val, exp_led in scenarios:
         m = {0xEDEC: init_old, 0xEDED: 0, 0xEED7: mode, 0xED6F: init_flag, 0xEE49: 2}
         trace = []
@@ -437,12 +431,12 @@ def main() -> int:
     parser.add_argument(
         "--dump",
         default="arctis7_rx_eeprom_64k.bin",
-        help="Chemin du dump EEPROM 64 Ko local (défaut: arctis7_rx_eeprom_64k.bin).",
+        help="Local 64 KiB EEPROM backup (default: arctis7_rx_eeprom_64k.bin).",
     )
     parser.add_argument(
         "--out-dir",
         default=".",
-        help="Dossier de sortie pour stock_block_2000.bin et patched_block_2000.bin.",
+        help="Output directory for stock_block_2000.bin and patched_block_2000.bin.",
     )
     args = parser.parse_args()
 
@@ -450,7 +444,7 @@ def main() -> int:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    print("=== Audit statique ===")
+    print("=== Static audit ===")
     stock = dump_path.read_bytes()
     verify_dump(stock)
 
@@ -464,14 +458,14 @@ def main() -> int:
     n_tests = run_exhaustive_tests(patched_bytes)
 
     diff_count = sum(a != b for a, b in zip(stock, patched_bytes))
-    print(f"  Zone modifiée     : 0x{PATCH_START:04X}..0x{PATCH_END - 1:04X} ({len(patch_bytes)} o)")
-    print(f"  Octets différents : {diff_count}")
-    print(f"  Seuil anti-rebond : +{JUMP_THRESHOLD} points hors charge (EED7=0)")
-    print(f"  Somme 8 bits zone : 0x{sum(patch_bytes) & 0xFF:02X} (stock=0x{stock_patch_sum:02X})")
-    print(f"  Checksum clientRun: 0x{(sum(patched_bytes[0x0D67:0x3FDF]) + 1) & 0xFF:02X} (0x0D66=0x{patched_bytes[0x0D66]:02X})")
-    print(f"  Transitions OK    : {n_tests:,} / {n_tests:,} (drapeau C strictement invalidé)")
+    print(f"  Modified range    : 0x{PATCH_START:04X}..0x{PATCH_END - 1:04X} ({len(patch_bytes)} bytes)")
+    print(f"  Changed bytes     : {diff_count}")
+    print(f"  Rise threshold    : +{JUMP_THRESHOLD} points when unplugged (EED7=0)")
+    print(f"  Region sum (8-bit): 0x{sum(patch_bytes) & 0xFF:02X} (stock=0x{stock_patch_sum:02X})")
+    print(f"  clientRun checksum: 0x{(sum(patched_bytes[0x0D67:0x3FDF]) + 1) & 0xFF:02X} (0x0D66=0x{patched_bytes[0x0D66]:02X})")
+    print(f"  Transitions passed: {n_tests:,} / {n_tests:,} (strict carry flag handling)")
 
-    print("\n=== Désassemblage complet (0x24EC..0x2558) ===")
+    print("\n=== Full disassembly (0x24EC..0x2558) ===")
     for line in disassemble(patch_bytes, labels):
         print(line)
 
@@ -484,7 +478,7 @@ def main() -> int:
     stock_out.write_bytes(stock_block)
     patched_out.write_bytes(patched_block)
 
-    print("\n=== Blocs 4 Ko exportés (0x2000..0x2FFF) ===")
+    print("\n=== Exported 4 KiB blocks (0x2000..0x2FFF) ===")
     print(f"  {stock_out.name:24s} SHA-256 = {hashlib.sha256(stock_block).hexdigest()}")
     print(f"  {patched_out.name:24s} SHA-256 = {hashlib.sha256(patched_block).hexdigest()}")
     return 0

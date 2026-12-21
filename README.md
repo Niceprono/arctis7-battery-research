@@ -1,54 +1,54 @@
-# Arctis 7 2019 — jauge bloquée après recharge sur secteur
+# SteelSeries Arctis 7 (2019) battery indicator fix
 
-**Testé sur un seul SteelSeries Arctis 7 édition 2019, casque RX `1038:12AE`, révision `0119`, firmware `1.19.0.0`.** Ce projet indépendant documente une réparation expérimentale sous Windows. Une écriture incompatible ou interrompue peut rendre le casque inutilisable. Aucune récupération n’est garantie.
+**Does the power button still blink red after a full charge?** On the headset we tested, the wireless receiver reported 18% after the headset charged while switched off. A brief USB connection to a PC raised the reading to 79%. The headset still had hours of runtime.
 
-> **English** · Battery LED stuck on red after charging with the headset switched off? This case study documents a firmware fix tested on one Arctis 7 (2019) RX, USB `1038:12AE`, firmware `1.19.0.0`. Do not run these tools on the transmitter or other models. Flashing can brick the device. Keep EEPROM backups private.
+The original firmware can restore a stale battery reading and reject higher estimates once the charger is disconnected. This project documents how we diagnosed the problem and tested a small firmware change on one headset.
 
-## Pourquoi le voyant restait rouge
+> [!WARNING]
+> **Experimental firmware modification.** Writing the wrong data or interrupting a write can brick the headset. Recovery worked after one specific failure. It is not guaranteed. Never use the RX patch on the wireless transmitter.
 
-Après une recharge sur secteur, casque éteint, le récepteur indiquait toujours 18 % malgré plusieurs heures d’autonomie. Un bref branchement du casque au PC a fait remonter la jauge à 79 %. Le filtre d’origine pouvait rejeter une hausse de l’estimation quand le casque ne détectait plus le chargeur.
+## Check the symptom first
 
-Le correctif **v2** accepte une hausse d’au moins 15 points hors charge et plafonne les valeurs de 101 à 254 à 100 %. Les petites hausses restent filtrées. Le correctif agit sur l’affichage et ne mesure pas la capacité réelle de la batterie.
+1. After charging with the headset off, unplug it and turn it on. Record the power LED color and the percentage reported over wireless.
+2. Briefly connect the headset itself to a PC with a USB data cable. Record the reading again.
+3. Unplug it and check whether the higher reading persists.
 
-**Résultat observé** — Les 4 096 octets du bloc réécrit ont été relus et vérifiés. Une fois le câble retiré, le son et la liaison radio fonctionnaient et le voyant clignotait en vert. Le [journal des essais](docs/Essais.md) distingue les observations sur le casque des tests logiciels. Il ne documente pas de série de cycles complets de recharge sur secteur après correction.
+A large, immediate jump suggests a stale estimate. If runtime is also short, this test cannot establish battery health. The patch changes the displayed estimate and LED behavior. It cannot restore lost battery capacity.
 
-## Est-ce utile pour un autre casque ?
+## Hardware scope
 
-| Matériel | Ce qu’on peut reprendre |
-|---|---|
-| Même casque et même version | Comparer les symptômes et vérifier la révision et le contenu du firmware avant d’envisager une intervention. Un identifiant USB seul ne suffit pas. |
-| Récepteur radio TX `1038:12AD` | Observer la jauge transmise. Le correctif concerne uniquement le casque RX. |
-| Autre version, autre SteelSeries ou autre marque | Reprendre la méthode de diagnostic ci-dessous. Aucune compatibilité des scripts, des adresses mémoire ou du correctif n’a été établie, même si le mode de démarrage affiche `170D:0101`. |
+| Device | Evidence |
+| --- | --- |
+| Arctis 7 (2019) **headset RX**, USB `1038:12AE`, revision `0119`, firmware `1.19.0.0` | One unit tested. All 4,096 bytes read back correctly. Wireless audio worked and the power LED blinked green with USB disconnected. |
+| Arctis 7 **transmitter TX**, USB `1038:12AD` | Reports the headset reading. Never write the headset image to this device. |
+| Other revisions, SteelSeries models or brands | The symptom check above may help. Tool and patch compatibility is unknown. Even a matching `170D:0101` bootloader ID is insufficient. |
 
-**Diagnostic sans écriture** — Si l’autonomie reste normale, relever la couleur du voyant et le pourcentage dans le logiciel du fabricant après une charge sur secteur, puis après un bref branchement USB au PC et de nouveau après débranchement. Une hausse immédiate qui persiste suggère un problème de mise à jour de la jauge. Pour partager un résultat, indiquer le modèle exact, sa version et ces observations. Garder les sauvegardes EEPROM privées, car elles contiennent les données d’appairage.
+The [hardware test log](docs/Essais.md) covers one headset. Repeated full wall-charge cycles after the fix have not been documented.
 
-## Documentation
+## How the fix works
 
-| Élément | Emplacement |
-|---|---|
-| **Protocole AV6302, checksum `0x0D66` et correctif v2 (final)** | [Protocole-Flash-RX-et-Correctif.md](docs/Protocole-Flash-RX-et-Correctif.md) |
-| **Outils de diagnostic, audit et flash ciblé** | [arctis7_rx_probe.py](tools/arctis7_rx_probe.py), [arctis7_rx_patch_audit.py](tools/arctis7_rx_patch_audit.py), [arctis7_rx_flash_block.py](tools/arctis7_rx_flash_block.py) |
-| Synthèse initiale et analyse de GG / DLL | [GEMINI.md](GEMINI.md), [GG 12AE](docs/Analyse-GG-12AE.md), [HandleAvneraCmd](docs/HandleAvneraCmd-12AE.md) |
-| Historique des prototypes (archivé) | [research](research/), dont [Audit V15](research/Audit-V15.py) et [Verification-V15](docs/Verification-V15.md) |
-| Extension de diagnostic pour [Avnera Dongle Rescue](https://github.com/9acker/avnera-dongle-rescue) | [Patch de diagnostic](patches/Avnera-RX-layout.patch) |
+Patch **v2** accepts the first valid estimate after startup. While unplugged, it accepts increases of at least 15 percentage points and filters smaller rebounds. It caps raw readings of 101–254 at 100 and ignores 255. The change occupies 109 bytes within a single 4 KiB EEPROM block.
 
-## Avant d’utiliser les outils
+- [Technical report and procedure](docs/Protocole-Flash-RX-et-Correctif.md) covers USB modes, the EEPROM layout, the battery filter and separate write and restore operations.
+- [Hardware test log](docs/Essais.md) records what happened on the device, including a failed boot and recovery.
+- [Research history](docs/Research-history.md) explains the earlier V15 prototype and why the version numbers differ.
 
-Consulter les [précautions et étapes détaillées](docs/Protocole-Flash-RX-et-Correctif.md). Les outils v2 utilisent Python 3.10+ sous Windows et la bibliothèque standard. La commande suivante vérifie l’état initial. Les commandes `probe` et `dump` changent temporairement le mode USB du casque et peuvent interrompre le son.
+## Tools
+
+Use Windows with Python 3.10 or later. The three v2 tools use the standard library, including `ctypes`. Start from the repository root with the status check.
 
 ```powershell
 python tools/arctis7_rx_probe.py status
 ```
 
-## Archives de recherche
+| Tool | What it does |
+| --- | --- |
+| [HID diagnostics](tools/arctis7_rx_probe.py) | Lists devices. The separate probe and backup commands temporarily change USB mode and can interrupt audio. |
+| [Offline audit](tools/arctis7_rx_patch_audit.py) | Checks a private EEPROM backup and generates the original and patched blocks without USB access. |
+| [Block writer](tools/arctis7_rx_flash_block.py) | Writes or restores one block and verifies it by reading it back. Read the technical report before considering either operation. |
 
-Les prototypes V3 à V15 et la demande initiale de contre-expertise précèdent le correctif v2. Leur numérotation appartient à une piste abandonnée.
+**Keep backups and raw logs private.** The EEPROM contains unique pairing data. If you report a result, include the model, firmware version, LED colors and readings. Leave out device addresses, dumps and traces.
 
-Les scripts de recherche historiques ont été conservés pour retracer les décisions. Certains dépendent de fichiers locaux absents. Aucun firmware, binaire constructeur, journal brut ni fichier de capture n’est distribué. Les chemins dans les rapports font référence à l’espace de travail d’origine.
+## License
 
-- **Hors ligne** — `efinfo.py` lit un fichier local. `rxlayout.py` contrôle aussi la version de la DLL installée. `Controle-V15-USB.py` exige une image V15 locale non incluse et interroge les descripteurs USB.
-- **Lecture HID** — `Capacites-HID-RX.py` consulte les capacités Windows. `rxinfo.py` demande les descripteurs standard. `Diagnostic-HID-RX.py` écoute par défaut et son option `--feature` effectue une lecture HID ponctuelle.
-- **Essais radio** — `Test-charge-murale.py` interroge le récepteur. `Recepteur-Arctis.py` mesure uniquement par défaut. Son option `--test` peut redémarrer le récepteur, couper le son et le micro et demander les droits administrateur. L’essai avec GG actif a nécessité un rebranchement physique. Ces scripts et le diagnostic HID utilisent `hidapi` (version locale 0.16.0).
-- **Patch** — Extension non officielle et cumulative qui ajoute `ef-info`, `rx-info`, `rx-check`, `rx-layout`. L’application du patch et les commandes isolées ont été contrôlées sur une copie de la CLI. Aucune installation de l’outil complet ni fonction de flash RX.
-
-Le dépôt n’est affilié ni à SteelSeries ni aux auteurs d’Avnera Dongle Rescue.
+[MIT](LICENSE) © 2026 Niceprono. See [third-party notices](THIRD_PARTY_NOTICES.md) for Avnera Dongle Rescue. This independent project is unaffiliated with SteelSeries. No vendor firmware, pairing data or compiled binaries are distributed here.

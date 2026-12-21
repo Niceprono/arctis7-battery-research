@@ -2,23 +2,39 @@
 
 Un casque chargé sur secteur pendant qu’il était éteint affichait encore un voyant rouge et 18 % par radio malgré plusieurs heures d’autonomie. Un bref branchement au PC a fait remonter la jauge à 79 %. Le but est de corriger l’affichage sans avoir à brancher le casque au PC.
 
-**État du projet** — Aucun flash effectué. La V15 reste un prototype hors ligne. Aucune méthode de récupération autonome n’est confirmée sur cet exemplaire.
+**État du projet** — **Résolu et validé sur matériel réel.** Le protocole USB/HID complet (`1038:12AE` ↔ `170D:0101` `Avnera AV6302`), l'autonomie du bootloader ROM `170D:0101` et la formule du checksum 8 bits de `clientRun` (`0x0D66`) ont été confirmés sur le casque. Un **correctif chirurgical v2 (`0x24EC..0x2558`, seul bloc `0x2000..0x2FFF` réécrit)** a été flashé, relu intégralement (`4096/4096`) et confirmé fonctionnel (son, liaison radio et LED verte clignotante). Voir [Protocole de flash RX et correctif v2](docs/Protocole-Flash-RX-et-Correctif.md).
 
-## Pour reprendre l’enquête
+## Pour reprendre l’enquête ou reproduire la procédure
 
-Lire d’abord la [synthèse pour Gemini](GEMINI.md), puis le [journal des essais réels](docs/Essais.md). Les conclusions les plus récentes sur le transport sont dans [Transport USB et HID](docs/Transport-64-263.md). Les anciens bilans restent dans [l’historique](docs/Arctis7-analyse.md) et peuvent être dépassés.
+Commencer par [Protocole de flash RX et correctif v2](docs/Protocole-Flash-RX-et-Correctif.md) et le [journal des essais réels](docs/Essais.md). Les anciens bilans et prototypes `V3`–`V15` restent archivés à titre historique.
 
 | Élément | Emplacement |
 |---|---|
-| Analyse de GG et de la DLL | [GG 12AE](docs/Analyse-GG-12AE.md) et [HandleAvneraCmd](docs/HandleAvneraCmd-12AE.md) |
-| Modèle expérimental et tests successifs | [research](research/), dont [Audit V15](research/Audit-V15.py) |
-| Format du candidat V15 | [Vérification](docs/Verification-V15.md) |
-| Outils de diagnostic | [tools](tools/) |
-| Extension cumulative pour [Avnera Dongle Rescue](https://github.com/9acker/avnera-dongle-rescue) | [Patch de diagnostic](patches/Avnera-RX-layout.patch) |
+| **Protocole AV6302, checksum `0x0D66` et correctif v2 (final)** | [Protocole-Flash-RX-et-Correctif.md](docs/Protocole-Flash-RX-et-Correctif.md) |
+| **Outils de diagnostic, audit et flash ciblé** | [arctis7_rx_probe.py](tools/arctis7_rx_probe.py), [arctis7_rx_patch_audit.py](tools/arctis7_rx_patch_audit.py), [arctis7_rx_flash_block.py](tools/arctis7_rx_flash_block.py) |
+| Synthèse initiale et analyse de GG / DLL | [GEMINI.md](GEMINI.md), [GG 12AE](docs/Analyse-GG-12AE.md), [HandleAvneraCmd](docs/HandleAvneraCmd-12AE.md) |
+| Historique des prototypes (archivé) | [research](research/), dont [Audit V15](research/Audit-V15.py) et [Verification-V15](docs/Verification-V15.md) |
+| Extension de diagnostic pour [Avnera Dongle Rescue](https://github.com/9acker/avnera-dongle-rescue) | [Patch de diagnostic](patches/Avnera-RX-layout.patch) |
 
 ## Utilisation
 
-Python 3.14 sous Windows a été utilisé pour les essais. Lancer les commandes depuis la racine du dépôt. Les deux premières utilisent la bibliothèque standard. La dernière lit le firmware officiel de GG à son emplacement Windows d’origine et travaille uniquement en mémoire.
+Python 3.10+ sous Windows (testé avec Python 3.14). Les nouveaux outils `arctis7_rx_*.py` utilisent uniquement la bibliothèque standard et `ctypes` (aucune dépendance externe) :
+
+```powershell
+# Lecture seule : état GG/HID, aller-retour bootloader et sauvegarde EEPROM 64 Ko
+python tools/arctis7_rx_probe.py status
+python tools/arctis7_rx_probe.py probe --trace
+python tools/arctis7_rx_probe.py dump --out arctis7_rx_eeprom_64k.bin
+
+# Hors ligne : audit exhaustif (208 896 transitions) et export des blocs 4 Ko
+python tools/arctis7_rx_patch_audit.py --dump arctis7_rx_eeprom_64k.bin --out-dir .
+
+# Flash / restauration ciblés du seul bloc 0x2000..0x2FFF (relecture intégrale incluse)
+python tools/arctis7_rx_flash_block.py flash --confirm FLASHER
+python tools/arctis7_rx_flash_block.py restore --confirm FLASHER
+```
+
+Anciennes commandes de diagnostic (conservées pour reproductibilité) :
 
 ```powershell
 python tools/Capacites-HID-RX.py
